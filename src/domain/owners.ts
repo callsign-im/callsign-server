@@ -1,10 +1,11 @@
-import { and, eq, gt, isNull, lt } from "drizzle-orm";
+import { randomInt } from "node:crypto";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { config } from "../config.ts";
 import { db, type Executor, type Tx } from "../db/client.ts";
 import { loginTokens, owners, sessions, type Owner } from "../db/schema.ts";
 import { enqueue } from "../jobs/queue.ts";
-import { randomToken, sha256 } from "../lib/crypto.ts";
+import { randomToken, safeEqual, sha256 } from "../lib/crypto.ts";
 import { uuidv7 } from "../lib/ids.ts";
 import { rateLimit } from "../lib/rate-limit.ts";
 import { telegramEnabled } from "../lib/telegram.ts";
@@ -12,6 +13,9 @@ import { AppError } from "./errors.ts";
 import { newOwnerKey } from "./keys.ts";
 
 const LOGIN_TOKEN_TTL_MS = 15 * 60_000;
+// Wrong codes allowed per sign-in email before its code stops working. Six digits and five tries
+// leave a guesser one chance in 200,000.
+const MAX_CODE_ATTEMPTS = 5;
 export const SESSION_TTL_MS = 30 * 86_400_000;
 
 const emailSchema = z.email().max(254);
@@ -24,29 +28,47 @@ export function normalizeEmail(raw: string): string {
   return email;
 }
 
+export const LOGIN_CODE = /^\d{6}$/;
+
+const codeHash = (tokenId: string, code: string) => sha256(`login-code:${tokenId}:${code}`);
+
+/**
+ * Emails a sign-in link and a six-digit code. The link signs in whichever browser opens it; the
+ * code signs in the window that asked, which matters when that window is an app's sign-in sheet
+ * that the link can't reach, like an MCP client connecting over OAuth.
+ */
 export async function requestLogin(rawEmail: string, ip: string): Promise<void> {
   const email = normalizeEmail(rawEmail);
   await rateLimit(`login-ip:${ip}`, 20, 900);
   await rateLimit(`login-email:${email}`, 5, 900);
 
+  const id = uuidv7();
   const token = randomToken();
+  const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
   const url = new URL("/auth/verify", config.APP_URL);
   url.searchParams.set("token", token);
 
   await db.transaction(async (tx) => {
     await tx.insert(loginTokens).values({
-      id: uuidv7(),
+      id,
       email,
       tokenHash: sha256(token),
+      codeHash: codeHash(id, code),
       expiresAt: new Date(Date.now() + LOGIN_TOKEN_TTL_MS),
     });
-    await enqueue(tx, "email.login", { email, url: url.toString() });
+    await enqueue(tx, "email.login", { email, url: url.toString(), code });
   });
 }
 
-export async function verifyLogin(
-  token: string,
-): Promise<{ owner: Owner; created: boolean; sessionToken: string; expiresAt: Date }> {
+type SignedIn = { owner: Owner; created: boolean; sessionToken: string; expiresAt: Date };
+
+async function finishLogin(tx: Tx, email: string): Promise<SignedIn> {
+  const existing = await findOwnerByEmail(tx, email);
+  const owner = existing ?? (await upsertOwner(tx, email));
+  return { owner, created: !existing, ...(await createSession(tx, owner.id)) };
+}
+
+export async function verifyLogin(token: string): Promise<SignedIn> {
   return db.transaction(async (tx) => {
     const [login] = await tx
       .update(loginTokens)
@@ -62,11 +84,66 @@ export async function verifyLogin(
     if (!login) {
       throw new AppError("unauthorized", "This sign-in link is invalid or has expired.");
     }
-
-    const existing = await findOwnerByEmail(tx, login.email);
-    const owner = existing ?? (await upsertOwner(tx, login.email));
-    return { owner, created: !existing, ...(await createSession(tx, owner.id)) };
+    return finishLogin(tx, login.email);
   });
+}
+
+/**
+ * Signs in with the code from the email. The code and the link each work once, independently: the
+ * owner who opens the link in another browser can still type the code in the window that asked.
+ */
+export async function verifyLoginCode(
+  rawEmail: string,
+  rawCode: string,
+  ip: string,
+): Promise<SignedIn> {
+  const email = normalizeEmail(rawEmail);
+  const code = rawCode.replace(/\s/g, "");
+  await rateLimit(`login-code-ip:${ip}`, 30, 900);
+  await rateLimit(`login-code-email:${email}`, 10, 900);
+  const wrong = new AppError(
+    "unauthorized",
+    "That code is wrong or has expired. Check the latest email, or request a new code.",
+  );
+  if (!LOGIN_CODE.test(code)) throw wrong;
+
+  const result = await db.transaction(async (tx) => {
+    const pending = await tx
+      .select({ id: loginTokens.id, codeHash: loginTokens.codeHash })
+      .from(loginTokens)
+      .where(
+        and(
+          eq(loginTokens.email, email),
+          isNotNull(loginTokens.codeHash),
+          gt(loginTokens.expiresAt, new Date()),
+          lt(loginTokens.codeAttempts, MAX_CODE_ATTEMPTS),
+        ),
+      )
+      .orderBy(desc(loginTokens.createdAt))
+      .for("update");
+    const match = pending.find(
+      (login) => login.codeHash !== null && safeEqual(login.codeHash, codeHash(login.id, code)),
+    );
+    if (!match) {
+      if (pending.length > 0) {
+        await tx
+          .update(loginTokens)
+          .set({ codeAttempts: sql`${loginTokens.codeAttempts} + 1` })
+          .where(
+            inArray(
+              loginTokens.id,
+              pending.map((login) => login.id),
+            ),
+          );
+      }
+      return null;
+    }
+    // Spend the code by forgetting it; the link keeps working until it's used or expires.
+    await tx.update(loginTokens).set({ codeHash: null }).where(eq(loginTokens.id, match.id));
+    return finishLogin(tx, email);
+  });
+  if (!result) throw wrong;
+  return result;
 }
 
 async function findOwnerByEmail(executor: Executor, email: string): Promise<Owner | undefined> {

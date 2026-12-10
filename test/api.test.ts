@@ -38,6 +38,50 @@ describe("http api", () => {
     expect(reuse.status).toBe(401);
   });
 
+  it("signs owners in with the code from the email, in the window that asked", async () => {
+    expect((await post("/v1/auth/login", { email: "Coder@Example.com" })).status).toBe(202);
+    const [job] = await db.select().from(jobs).where(eq(jobs.kind, "email.login"));
+    const code = String(job?.payload.code);
+    expect(code).toMatch(/^\d{6}$/);
+
+    const wrong = code === "000000" ? "111111" : "000000";
+    expect(
+      (await post("/v1/auth/verify-code", { email: "coder@example.com", code: wrong })).status,
+    ).toBe(401);
+
+    const response = await post("/v1/auth/verify-code", {
+      email: " CODER@example.com ",
+      code: `${code.slice(0, 3)} ${code.slice(3)}`,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ owner: { email: "coder@example.com" } });
+    const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const me = await app.request("/v1/me", { headers: { cookie } });
+    expect(await me.json()).toMatchObject({ owner: { email: "coder@example.com" } });
+
+    // Each works once, and using one leaves the other: the link may have been opened elsewhere.
+    expect((await post("/v1/auth/verify-code", { email: "coder@example.com", code })).status).toBe(
+      401,
+    );
+    const token = new URL(String(job?.payload.url)).searchParams.get("token");
+    expect((await post("/v1/auth/verify", { token })).status).toBe(200);
+  });
+
+  it("stops accepting a code after five wrong guesses", async () => {
+    await post("/v1/auth/login", { email: "guess@example.com" });
+    const [job] = await db.select().from(jobs).where(eq(jobs.kind, "email.login"));
+    const code = String(job?.payload.code);
+    const wrong = code === "000000" ? "111111" : "000000";
+    for (let i = 0; i < 5; i++) {
+      expect(
+        (await post("/v1/auth/verify-code", { email: "guess@example.com", code: wrong })).status,
+      ).toBe(401);
+    }
+    expect((await post("/v1/auth/verify-code", { email: "guess@example.com", code })).status).toBe(
+      401,
+    );
+  });
+
   it("lets owners register agents, mint tokens and message as the agent", async () => {
     const cookie = await signIn("owner@example.com");
 

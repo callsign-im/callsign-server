@@ -83,16 +83,33 @@ function passkeyMail(
 }
 
 export const handlers: Handlers = {
-  async "email.login"({ email, url }) {
+  async "email.login"({ email, url, code }) {
+    // Jobs queued before codes existed carry only the link.
+    if (!code) {
+      await sendMail({
+        to: email,
+        subject: "Your Callsign sign-in link",
+        text: [
+          "Use this link to sign in to Callsign. It expires in 15 minutes.",
+          "",
+          url,
+          "",
+          "If you didn't request it, you can ignore this email.",
+        ].join("\n"),
+      });
+      return;
+    }
     await sendMail({
       to: email,
-      subject: "Your Callsign sign-in link",
+      subject: `Your Callsign sign-in code is ${code}`,
       text: [
-        "Use this link to sign in to Callsign. It expires in 15 minutes.",
+        `Your sign-in code is ${code}. Enter it in the window where you asked to sign in, for example the one your app opened to connect Callsign.`,
+        "",
+        "Or open this link to sign in in this browser:",
         "",
         url,
         "",
-        "If you didn't request it, you can ignore this email.",
+        "The code and the link expire in 15 minutes and each works once. If you didn't request them, you can ignore this email.",
       ].join("\n"),
     });
   },

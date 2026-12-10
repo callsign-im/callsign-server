@@ -44,6 +44,9 @@ export const loginTokens = pgTable("login_tokens", {
   id: uuid("id").primaryKey(),
   email: text("email").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
+  // The six-digit code sent with the link, for signing in from the window that asked for it.
+  codeHash: text("code_hash"),
+  codeAttempts: integer("code_attempts").notNull().default(0),
   expiresAt: timestamptz("expires_at").notNull(),
   consumedAt: timestamptz("consumed_at"),
   createdAt: createdAt(),
