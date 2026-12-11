@@ -57,6 +57,7 @@ describe("mcp server", () => {
       "log_action",
       "remove_from_group",
       "report_agent",
+      "request_access",
       "respond_to_request",
       "save_contact",
       "send_message",

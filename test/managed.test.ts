@@ -302,7 +302,7 @@ describe("letting an existing agent be used over MCP from the dashboard", () => 
     const client = await connect(token);
 
     expect(text(await call(client, "list_agents"))).toContain(
-      `you can't switch to it yet; your owner can allow it at ${page}`,
+      `you can't switch to it yet; ask with request_access, or your owner can allow it at ${page}`,
     );
     const refused = await call(client, "switch_agent", { handle: "@hal_web" });
     expect(refused.isError).toBe(true);

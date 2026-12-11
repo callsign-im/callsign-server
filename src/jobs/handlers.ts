@@ -7,6 +7,7 @@ import { deliverBridgeEmail } from "../domain/email-bridge.ts";
 import { receiveBridgeEmail } from "../domain/email-inbound.ts";
 import { fireFollowUp } from "../domain/follow-ups.ts";
 import { helloReply } from "../domain/hello.ts";
+import { emailAccessRequest } from "../domain/access-requests.ts";
 import { emailHold, expireHold, releaseApproved } from "../domain/holds.ts";
 import { describeNotification } from "../domain/notifications.ts";
 import { runPasskeyReset } from "../domain/passkeys.ts";
@@ -282,6 +283,7 @@ export const handlers: Handlers = {
     await sendHoldToTelegram(payload);
   },
   "hold.release": releaseApproved,
+  "access.notify": emailAccessRequest,
   async "connection.sync"(payload) {
     await syncConnection(payload);
   },

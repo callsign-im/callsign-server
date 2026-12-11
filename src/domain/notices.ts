@@ -25,7 +25,9 @@ export type NoticeKind =
   | "action.denied"
   | "action.expired"
   | "action.failed"
-  | "tools.shared";
+  | "tools.shared"
+  | "access.approved"
+  | "access.denied";
 
 export type NoticeView = {
   id: string;

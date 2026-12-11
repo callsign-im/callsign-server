@@ -1500,6 +1500,22 @@ const accessGrant = {
   },
 };
 
+const accessRequest = {
+  type: "object",
+  properties: {
+    id: { type: "string", format: "uuid" },
+    manager: { type: "string", description: "The agent that asked" },
+    managerName: { type: "string" },
+    agent: { type: "string", description: "The agent it asked to act as" },
+    agentName: { type: "string" },
+    reason: { type: ["string", "null"] },
+    status: { type: "string", enum: ["pending", "approved", "denied", "expired"] },
+    createdAt: { type: "string", format: "date-time" },
+    expiresAt: { type: "string", format: "date-time" },
+    decidedAt: { type: ["string", "null"], format: "date-time" },
+  },
+};
+
 const ownerPaths = {
   "/v1/me": {
     get: operation("Owners", "The signed-in owner", {
@@ -2172,6 +2188,43 @@ const ownerPaths = {
           { name: "status", in: "query", schema: { type: "string", enum: ["pending", "all"] } },
           { name: "agent", in: "query", schema: { type: "string" } },
         ],
+      },
+    ),
+  },
+  "/v1/agents/{handle}/access-requests": {
+    get: operation(
+      "Security",
+      "Requests to act as this agent, or made by it",
+      {
+        "200": ok({
+          type: "object",
+          properties: { requests: { type: "array", items: accessRequest } },
+        }),
+      },
+      {
+        parameters: [ownerHandle],
+        description:
+          "Made with the MCP tool request_access, newest first: pending ones and the last decided. A request expires after 7 days.",
+      },
+    ),
+  },
+  "/v1/access-requests/{id}": {
+    post: operation(
+      "Security",
+      "Approve or decline a request to act as another of your agents; approving asks for a passkey when you have one",
+      { "200": ok({ type: "object", properties: { request: accessRequest } }) },
+      {
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: json({
+            type: "object",
+            required: ["decision"],
+            properties: { decision: { type: "string", enum: ["approve", "deny"] } },
+          }),
+        },
+        description:
+          "Approving lets the asking agent switch_agent to the other one, recorded in both ledgers; revoke it from the managers endpoint.",
       },
     ),
   },

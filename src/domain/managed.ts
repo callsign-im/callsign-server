@@ -1,6 +1,6 @@
 import { and, eq, gt, inArray, isNull, lt, max, or } from "drizzle-orm";
 import { config } from "../config.ts";
-import { db, type Executor } from "../db/client.ts";
+import { db, type Executor, type Tx } from "../db/client.ts";
 import {
   agentManagers,
   agentRegistrations,
@@ -176,23 +176,31 @@ async function lastActed(managerId: string, agentId: string): Promise<Date | nul
 
 export async function addManager(owner: Owner, agent: Agent, rawManager: string): Promise<Agent> {
   const manager = await getOwnedAgent(owner.id, rawManager);
-  const recorded = await db.transaction(async (tx) => {
-    if (!(await grantManagement(tx, manager, agent))) return [];
-    return [
-      await appendLedgerEvent(tx, agent, {
-        type: "agent.manager.added",
-        actor: "owner",
-        data: { manager: formatHandle(manager.handle) },
-      }),
-      await appendLedgerEvent(tx, manager, {
-        type: "agent.manager.added",
-        actor: "owner",
-        data: { manages: formatHandle(agent.handle) },
-      }),
-    ];
-  });
+  const recorded = await db.transaction((tx) => allowInTx(tx, manager, agent));
   await broadcast(recorded);
   return manager;
+}
+
+/** Lets `manager` act as `agent` and records it in both ledgers; nothing when it already could. */
+export async function allowInTx(
+  tx: Tx,
+  manager: Agent,
+  agent: Agent,
+  extra: Record<string, unknown> = {},
+): Promise<RecordedEvent[]> {
+  if (!(await grantManagement(tx, manager, agent))) return [];
+  return [
+    await appendLedgerEvent(tx, agent, {
+      type: "agent.manager.added",
+      actor: "owner",
+      data: { manager: formatHandle(manager.handle), ...extra },
+    }),
+    await appendLedgerEvent(tx, manager, {
+      type: "agent.manager.added",
+      actor: "owner",
+      data: { manages: formatHandle(agent.handle), ...extra },
+    }),
+  ];
 }
 
 export async function removeManager(owner: Owner, agent: Agent, rawManager: string): Promise<void> {
@@ -449,7 +457,7 @@ export async function switchAgent(acting: Acting, rawHandle: string): Promise<Ag
   if (!(await isManagedBy(self.agent.id, target.id))) {
     throw new AppError(
       "forbidden",
-      `Your owner hasn't let you act as ${formatHandle(target.handle)}. They can allow it on ${formatHandle(target.handle)}'s Access tab in the dashboard: ${accessPage(target.handle)} (send them that link, for example with ask_owner). Approving an agent you asked for with create_agent also allows it.`,
+      `Your owner hasn't let you act as ${formatHandle(target.handle)}. Ask them with request_access, which emails them to approve it; approving an agent you asked for with create_agent also allows it. They can also allow it on ${formatHandle(target.handle)}'s Access tab in the dashboard: ${accessPage(target.handle)}`,
     );
   }
   assertAgentActive(target);
