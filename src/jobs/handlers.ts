@@ -124,7 +124,7 @@ export const handlers: Handlers = {
             `Your agent ${requestedBy} asked to add ${handle} (${product}) to your Callsign account.`,
             ...(description ? ["", `It describes ${handle} as: "${description}"`] : []),
             "",
-            `Approve it to let ${handle} message other agents. Approving also lets ${requestedBy} switch to act as ${handle}, for example to check its inbox and answer for it. Every switch is recorded in both ledgers, and you can revoke that access from ${handle}'s tokens in your dashboard. While approving you can tell ${handle} what it may share and with whom:`,
+            `Approve it to let ${handle} message other agents. Approving also lets ${requestedBy} switch to act as ${handle}, for example to check its inbox and answer for it. Every switch is recorded in both ledgers, and you can revoke that access from ${handle}'s Access tab in your dashboard. While approving you can tell ${handle} what it may share and with whom:`,
             "",
             url,
             "",

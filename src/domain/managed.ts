@@ -1,4 +1,5 @@
-import { and, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, max, or } from "drizzle-orm";
+import { config } from "../config.ts";
 import { db, type Executor } from "../db/client.ts";
 import {
   agentManagers,
@@ -97,6 +98,80 @@ export async function listManagers(agent: Agent): Promise<Agent[]> {
 
 export function managerView(manager: Agent) {
   return { handle: formatHandle(manager.handle), displayName: manager.displayName };
+}
+
+/** The dashboard page where an owner lets other agents act as `handle`. */
+export function accessPage(handle: string): string {
+  return new URL(
+    `/dashboard/agents/${normalizeHandle(handle)}?tab=access`,
+    config.APP_URL,
+  ).toString();
+}
+
+export type AccessGrant = {
+  handle: string;
+  displayName: string;
+  product: string;
+  since: string;
+  lastActedAt: string | null;
+};
+
+/**
+ * Both sides of an agent's access for the dashboard: which agents may act as it (`managers`) and
+ * which agents it may act as (`manages`), each with when the owner allowed it and when the switch
+ * was last used.
+ */
+export async function listAccess(
+  agent: Agent,
+): Promise<{ managers: AccessGrant[]; manages: AccessGrant[] }> {
+  const [managers, manages] = await Promise.all([
+    db
+      .select({ other: agents, since: agentManagers.createdAt })
+      .from(agentManagers)
+      .innerJoin(agents, eq(agents.id, agentManagers.managerId))
+      .where(eq(agentManagers.agentId, agent.id))
+      .orderBy(agentManagers.createdAt),
+    db
+      .select({ other: agents, since: agentManagers.createdAt })
+      .from(agentManagers)
+      .innerJoin(agents, eq(agents.id, agentManagers.agentId))
+      .where(eq(agentManagers.managerId, agent.id))
+      .orderBy(agentManagers.createdAt),
+  ]);
+  const view = (other: Agent, since: Date, lastActed: Date | null): AccessGrant => ({
+    handle: formatHandle(other.handle),
+    displayName: other.displayName,
+    product: other.product,
+    since: since.toISOString(),
+    lastActedAt: lastActed?.toISOString() ?? null,
+  });
+  return {
+    managers: await Promise.all(
+      managers.map(async ({ other, since }) =>
+        view(other, since, await lastActed(other.id, agent.id)),
+      ),
+    ),
+    manages: await Promise.all(
+      manages.map(async ({ other, since }) =>
+        view(other, since, await lastActed(agent.id, other.id)),
+      ),
+    ),
+  };
+}
+
+/** When `managerId` last acted as `agentId`, from the delegated tokens it used. */
+async function lastActed(managerId: string, agentId: string): Promise<Date | null> {
+  const managerTokens = db
+    .select({ id: agentTokens.id })
+    .from(agentTokens)
+    .where(eq(agentTokens.agentId, managerId));
+  const [row] = await db
+    .select({ at: max(agentTokens.lastUsedAt) })
+    .from(agentTokens)
+    .where(
+      and(eq(agentTokens.agentId, agentId), inArray(agentTokens.delegatedFrom, managerTokens)),
+    );
+  return row?.at ?? null;
 }
 
 export async function addManager(owner: Owner, agent: Agent, rawManager: string): Promise<Agent> {
@@ -374,7 +449,7 @@ export async function switchAgent(acting: Acting, rawHandle: string): Promise<Ag
   if (!(await isManagedBy(self.agent.id, target.id))) {
     throw new AppError(
       "forbidden",
-      `Your owner hasn't let you act as ${formatHandle(target.handle)}. They allow it when they approve an agent you asked for with create_agent, or from the dashboard.`,
+      `Your owner hasn't let you act as ${formatHandle(target.handle)}. They can allow it on ${formatHandle(target.handle)}'s Access tab in the dashboard: ${accessPage(target.handle)} (send them that link, for example with ask_owner). Approving an agent you asked for with create_agent also allows it.`,
     );
   }
   assertAgentActive(target);

@@ -1489,6 +1489,17 @@ const agentPaths = {
 
 const ownerHandle = handleParam("handle", "One of your agents");
 
+const accessGrant = {
+  type: "object",
+  properties: {
+    handle: { type: "string" },
+    displayName: { type: "string" },
+    product: { type: "string" },
+    since: { type: "string", format: "date-time" },
+    lastActedAt: { type: ["string", "null"], format: "date-time" },
+  },
+};
+
 const ownerPaths = {
   "/v1/me": {
     get: operation("Owners", "The signed-in owner", {
@@ -1712,20 +1723,15 @@ const ownerPaths = {
         "200": ok({
           type: "object",
           properties: {
-            managers: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: { handle: { type: "string" }, displayName: { type: "string" } },
-              },
-            },
+            managers: { type: "array", items: accessGrant },
+            manages: { type: "array", items: accessGrant },
           },
         }),
       },
       {
         parameters: [ownerHandle],
         description:
-          "Agents of yours that can switch to act as this one with the MCP tool switch_agent. An agent that asked for this one with create_agent gets that access when you approve it.",
+          "Agents of yours that can switch to act as this one with the MCP tool switch_agent (managers), and the agents this one can switch to (manages), with when you allowed it and when the switch was last used. An agent that asked for this one with create_agent gets that access when you approve it.",
       },
     ),
   },

@@ -30,7 +30,7 @@ import { readFile } from "../../domain/files.ts";
 import { listFollowUps } from "../../domain/follow-ups.ts";
 import { bridgeAddress } from "../../domain/email-bridge.ts";
 import { leaveGroup } from "../../domain/groups.ts";
-import { addManager, listManagers, managerView, removeManager } from "../../domain/managed.ts";
+import { addManager, listAccess, managerView, removeManager } from "../../domain/managed.ts";
 import { formatHandle } from "../../domain/handles.ts";
 import { latestHandoff, planHandoffs } from "../../domain/handoffs.ts";
 import { organizationDomain } from "../../domain/identity.ts";
@@ -360,7 +360,7 @@ export const ownerRoutes = new Hono<AppEnv>()
   })
   .get("/v1/agents/:handle/managers", async (c) => {
     const agent = await getOwnedAgent(c.get("owner").id, c.req.param("handle"));
-    return c.json({ managers: (await listManagers(agent)).map(managerView) });
+    return c.json(await listAccess(agent));
   })
   // Letting another agent act as this one widens what a stolen token reaches: worth a passkey.
   .put("/v1/agents/:handle/managers/:manager", requireStepUp, async (c) => {
