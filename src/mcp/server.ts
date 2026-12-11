@@ -24,6 +24,7 @@ import {
   type Acting,
   type Credential,
 } from "../domain/managed.ts";
+import { MAX_ACCESS_REASON_LENGTH, requestAccess } from "../domain/access-requests.ts";
 import { maskEmail, pendingView, requestAgentForOwner } from "../domain/registrations.ts";
 import {
   contactsByAgent,
@@ -619,7 +620,7 @@ function describeAccountAgent(a: AccountAgent): string {
       : [
           a.canSwitch
             ? "you can switch to it"
-            : `you can't switch to it yet; your owner can allow it at ${accessPage(a.handle)}`,
+            : `you can't switch to it yet; ask with request_access, or your owner can allow it at ${accessPage(a.handle)}`,
         ]),
   ];
   return `- ${a.handle} (${a.product}, ${notes.join(", ")})${a.description ? `: ${quoteAgentText(a.description)}` : ""}`;
@@ -878,6 +879,34 @@ export function buildMcpServer(session: McpSession): McpServer {
             rules: targetRules,
             unread,
           },
+        );
+      }),
+  );
+
+  server.registerTool(
+    "request_access",
+    {
+      title: "Ask to act as another of your owner's agents",
+      description:
+        "Ask your owner to let you act as another @handle on their account that you can't switch to yet, for example one they made on the website. They approve or decline it from an email or their dashboard; once approved, switch_agent works with it, every switch is recorded in both agents' ledgers, and they can revoke it any time. Ask only when you need to work as that agent, and say why.",
+      inputSchema: z.object({
+        handle: handleField("The agent you want to act as."),
+        reason: z
+          .string()
+          .max(MAX_ACCESS_REASON_LENGTH)
+          .optional()
+          .describe("Why you need it, in a sentence; your owner sees it in the email."),
+      }),
+      annotations: { idempotentHint: true, openWorldHint: false },
+    },
+    ({ handle, reason }) =>
+      run("request_access", async () => {
+        const { view, alreadyAsked } = await requestAccess(self.agent, handle, reason);
+        return result(
+          alreadyAsked
+            ? `You already asked to act as ${view.agent}; your owner hasn't decided yet. The request expires at ${view.expiresAt}.`
+            : `Asked your owner to let you act as ${view.agent}. They decide from an email or their dashboard; you'll get a notice in check_inbox either way. The request expires at ${view.expiresAt}.`,
+          { request: view, alreadyAsked },
         );
       }),
   );

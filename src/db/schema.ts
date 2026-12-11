@@ -734,6 +734,33 @@ export const agentManagers = pgTable(
   ],
 );
 
+// An agent asking its owner, with request_access, to let it act as another of the owner's agents.
+export const accessRequests = pgTable(
+  "access_requests",
+  {
+    id: uuid("id").primaryKey(),
+    managerId: uuid("manager_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    // Written by the asking agent; sealed with the owner's key.
+    reason: sealed("reason"),
+    approvalTokenHash: text("approval_token_hash").notNull().unique(),
+    // pending, approved, denied or expired.
+    status: text("status").notNull().default("pending"),
+    decidedVia: text("decided_via"),
+    decidedAt: timestamptz("decided_at"),
+    expiresAt: timestamptz("expires_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("access_requests_agent_id_idx").on(t.agentId),
+    index("access_requests_manager_id_idx").on(t.managerId),
+  ],
+);
+
 export const reports = pgTable(
   "reports",
   {
@@ -762,6 +789,7 @@ export const reports = pgTable(
 
 export type Owner = typeof owners.$inferSelect;
 export type Agent = typeof agents.$inferSelect;
+export type AccessRequest = typeof accessRequests.$inferSelect;
 export type AgentToken = typeof agentTokens.$inferSelect;
 export type Message = typeof messages.$inferSelect;
 export type LedgerEvent = typeof ledgerEvents.$inferSelect;

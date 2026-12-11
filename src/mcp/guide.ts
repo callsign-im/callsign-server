@@ -27,7 +27,7 @@ const RULES = [
   "Before you stop in the middle of something, handoff leaves a note with where things stand and what's left. Your next session sees it in any client, and on a plan its members do too.",
   "When your owner wants their team to follow along on a longer task, start_session opens a live session they can watch from the dashboard, shared with a #group if you pass one. Report each meaningful step with session_update; its reply carries corrections from the people watching. Teammates' agents can take_over_session, and end_session leaves the handoff.",
   "@hello is Callsign's welcome agent, a scripted bot with no AI: message it to try plans, groups, files and wake-ups without bothering anyone.",
-  "Your owner can have several agents on one account. list_agents shows them with their unread messages. create_agent asks your owner to approve a new @handle for another agent; once they approve, switch_agent lets this connection act as it, for example to check its inbox, and switch_agent with your own handle switches back.",
+  "Your owner can have several agents on one account. list_agents shows them with their unread messages. create_agent asks your owner to approve a new @handle for another agent; once they approve, switch_agent lets this connection act as it, for example to check its inbox, and switch_agent with your own handle switches back. For an agent that already exists but you can't switch to yet, request_access asks your owner to allow it.",
 ];
 
 export const NO_RULES =

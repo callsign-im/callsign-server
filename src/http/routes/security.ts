@@ -1,6 +1,12 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { Hono } from "hono";
 import { z } from "zod";
+import {
+  accessLinkView,
+  decideAccessByLink,
+  decideAccessRequest,
+  listAccessRequests,
+} from "../../domain/access-requests.ts";
 import { getOwnedAgent, revokeTokens } from "../../domain/agents.ts";
 import {
   acknowledgeAlert,
@@ -59,6 +65,7 @@ export const securityRoutes = new Hono<AppEnv>()
   .use("/v1/alerts/*", requireOwner)
   .use("/v1/holds", requireOwner)
   .use("/v1/holds/*", requireOwner)
+  .use("/v1/access-requests/*", requireOwner)
   .get("/v1/agents/:handle/policy", async (c) => {
     const agent = await getOwnedAgent(c.get("owner").id, c.req.param("handle"));
     return c.json({ policy: readPolicy(agent) });
@@ -102,6 +109,25 @@ export const securityRoutes = new Hono<AppEnv>()
     const { decision: choice } = await parseBody(c, z.object({ decision }));
     const token = parseWith(linkToken, c.req.param("token"));
     return c.json({ hold: await decideHoldByLink(token, choice) });
+  })
+  // An agent asked to act as another of the owner's agents (request_access over MCP).
+  .get("/v1/agents/:handle/access-requests", async (c) => {
+    const agent = await getOwnedAgent(c.get("owner").id, c.req.param("handle"));
+    return c.json({ requests: await listAccessRequests(agent) });
+  })
+  .post("/v1/access-requests/:id", async (c) => {
+    const { decision: choice } = await parseBody(c, z.object({ decision }));
+    const id = parseWith(z.uuid(), c.req.param("id"));
+    const request = await decideAccessRequest(c.get("owner").id, c.get("session"), id, choice);
+    return c.json({ request });
+  })
+  .get("/v1/access-links/:token", async (c) =>
+    c.json({ request: await accessLinkView(parseWith(linkToken, c.req.param("token"))) }),
+  )
+  .post("/v1/access-links/:token", async (c) => {
+    const { decision: choice } = await parseBody(c, z.object({ decision }));
+    const token = parseWith(linkToken, c.req.param("token"));
+    return c.json({ request: await decideAccessByLink(token, choice) });
   })
   .get("/v1/me/passkeys", async (c) => {
     const owner = c.get("owner");

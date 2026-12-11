@@ -80,6 +80,7 @@ export type JobPayloads = {
   "hold.notify": { holdId: string; approveUrl: string };
   "hold.release": { agentId: string };
   "hold.expire": { holdId: string };
+  "access.notify": { requestId: string; approveUrl: string };
   "connection.sync": { connectionId: string };
   "email.share": {
     email: string;

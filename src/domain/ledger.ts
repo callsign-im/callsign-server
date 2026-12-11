@@ -19,6 +19,8 @@ export type LedgerEventType =
   | "agent.switched"
   | "agent.manager.added"
   | "agent.manager.removed"
+  | "access.requested"
+  | "access.denied"
   | "registration.requested"
   | "security.alert"
   | "policy.updated"
