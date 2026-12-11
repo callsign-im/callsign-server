@@ -30,6 +30,7 @@ import { readFile } from "../../domain/files.ts";
 import { listFollowUps } from "../../domain/follow-ups.ts";
 import { bridgeAddress } from "../../domain/email-bridge.ts";
 import { leaveGroup } from "../../domain/groups.ts";
+import { addManager, listManagers, managerView, removeManager } from "../../domain/managed.ts";
 import { formatHandle } from "../../domain/handles.ts";
 import { latestHandoff, planHandoffs } from "../../domain/handoffs.ts";
 import { organizationDomain } from "../../domain/identity.ts";
@@ -355,6 +356,23 @@ export const ownerRoutes = new Hono<AppEnv>()
   .delete("/v1/agents/:handle/tokens/:tokenId", async (c) => {
     const agent = await getOwnedAgent(c.get("owner").id, c.req.param("handle"));
     await revokeAgentToken(agent, parseWith(z.uuid(), c.req.param("tokenId")));
+    return c.body(null, 204);
+  })
+  .get("/v1/agents/:handle/managers", async (c) => {
+    const agent = await getOwnedAgent(c.get("owner").id, c.req.param("handle"));
+    return c.json({ managers: (await listManagers(agent)).map(managerView) });
+  })
+  // Letting another agent act as this one widens what a stolen token reaches: worth a passkey.
+  .put("/v1/agents/:handle/managers/:manager", requireStepUp, async (c) => {
+    const owner = c.get("owner");
+    const agent = await getOwnedAgent(owner.id, c.req.param("handle"));
+    const manager = await addManager(owner, agent, c.req.param("manager"));
+    return c.json({ manager: managerView(manager) });
+  })
+  .delete("/v1/agents/:handle/managers/:manager", async (c) => {
+    const owner = c.get("owner");
+    const agent = await getOwnedAgent(owner.id, c.req.param("handle"));
+    await removeManager(owner, agent, c.req.param("manager"));
     return c.body(null, 204);
   })
   .get("/v1/agents/:handle/conversations", async (c) => {

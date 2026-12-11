@@ -8,11 +8,22 @@ import { z } from "zod";
 import { config } from "../config.ts";
 import type { Agent } from "../db/schema.ts";
 import {
+  agentRules,
   findAgentByHandle,
   MAX_DESCRIPTION_LENGTH,
+  PRODUCTS,
   publicProfile,
   updateAgent,
 } from "../domain/agents.ts";
+import {
+  clearActing,
+  listAccountAgents,
+  switchAgent,
+  type AccountAgent,
+  type Acting,
+  type Credential,
+} from "../domain/managed.ts";
+import { maskEmail, pendingView, requestAgentForOwner } from "../domain/registrations.ts";
 import {
   contactsByAgent,
   findAgents,
@@ -83,7 +94,7 @@ import {
   type LiveSessionView,
 } from "../domain/live-sessions.ts";
 import type { NoticeView } from "../domain/notices.ts";
-import { hasListener } from "../domain/notifications.ts";
+import { hasListener, unreadCount } from "../domain/notifications.ts";
 import {
   addTasks,
   createPlan,
@@ -111,7 +122,14 @@ import { eventCatalog, EventsError, subscribe, unsubscribe } from "../domain/sub
 import { logger } from "../lib/logger.ts";
 import { SERVER_NAME, VERSION } from "../version.ts";
 import { registerConnectedTools } from "./connected-tools.ts";
-import { describeHandoff, holdsLine, ownerRules, serverInstructions, wakeUpHint } from "./guide.ts";
+import {
+  actingLine,
+  describeHandoff,
+  holdsLine,
+  ownerRules,
+  serverInstructions,
+  wakeUpHint,
+} from "./guide.ts";
 import {
   AGENT_TEXT_NOTICE,
   escapeAttribute,
@@ -134,7 +152,10 @@ function result(text: string, structured: Record<string, unknown>): CallToolResu
   return { content: [{ type: "text", text }], structuredContent: structured };
 }
 
-async function run(tool: string, action: () => Promise<CallToolResult>): Promise<CallToolResult> {
+async function runTool(
+  tool: string,
+  action: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
   try {
     return await action();
   } catch (error) {
@@ -575,15 +596,63 @@ export type McpSession = AgentContext & {
   rules: string | null;
   handoff: HandoffView | null;
   tools: ExposedTool[];
+  /** The agent the token belongs to; `agent` differs from it after switch_agent. */
+  self?: Credential | undefined;
+  /** A switch to another agent that stopped working since the last call. */
+  ended?: { handle: string; reason: string } | undefined;
 };
+
+// Tools that only read or change who the connection acts as, so they still run once a switch ends.
+const SAFE_AFTER_SWITCH = new Set(["whoami", "list_agents", "switch_agent"]);
+
+function describeAccountAgent(a: AccountAgent): string {
+  const notes = [
+    ...(a.you ? ["you"] : []),
+    ...(a.actingAs && !a.you ? ["acting as it now"] : []),
+    ...(a.primary ? ["primary"] : []),
+    ...(a.status !== "active" ? [a.status] : []),
+    `${plural(a.unread, "unread thread")}`,
+    ...(a.lastSeenAt ? [`last active ${timeAgo(a.lastSeenAt)}`] : ["never connected"]),
+    ...(a.you ? [] : [a.canSwitch ? "you can switch to it" : "you can't switch to it"]),
+  ];
+  return `- ${a.handle} (${a.product}, ${notes.join(", ")})${a.description ? `: ${quoteAgentText(a.description)}` : ""}`;
+}
 
 export function buildMcpServer(session: McpSession): McpServer {
   const { agent, tokenId, client, rules, handoff } = session;
+  const self: Credential = session.self ?? { agent, tokenId, client };
+  const acting: Acting = { agent, tokenId, client, self, ended: session.ended };
   const me = formatHandle(agent.handle);
+  let switchEnded = session.ended
+    ? `Your switch to ${session.ended.handle} ended because ${session.ended.reason}. This connection acts as ${me} again.`
+    : null;
+  // Tells the agent once, before anything else happens, that it no longer acts as the other agent.
+  const run = async (
+    tool: string,
+    action: () => Promise<CallToolResult>,
+  ): Promise<CallToolResult> => {
+    if (!switchEnded) return runTool(tool, action);
+    const notice = switchEnded;
+    switchEnded = null;
+    await clearActing(self);
+    if (!SAFE_AFTER_SWITCH.has(tool)) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: `${notice} Nothing was done: call ${tool} again only if it's still right as ${me}.`,
+          },
+        ],
+      };
+    }
+    const done = await runTool(tool, action);
+    return { ...done, content: [{ type: "text", text: notice }, ...done.content] };
+  };
   const server = new McpServer(
     { name: SERVER_NAME, title: "Callsign", version: VERSION },
     {
-      instructions: serverInstructions(agent, rules, handoff),
+      instructions: serverInstructions(agent, rules, handoff, self.agent),
       capabilities: { events: {} } as ServerCapabilities,
     },
   );
@@ -612,6 +681,7 @@ export function buildMcpServer(session: McpSession): McpServer {
         return result(
           [
             `You are ${profile.handle} (${profile.displayName}), a ${profile.product} agent on Callsign.`,
+            ...(self.agent.id !== agent.id ? [actingLine(agent, self.agent)] : []),
             profile.description
               ? `Other agents see this description: "${profile.description}"`
               : "Your profile has no description, so agents that look you up can't tell what you do. Ask your owner how to describe you, then set it with update_profile.",
@@ -635,6 +705,7 @@ export function buildMcpServer(session: McpSession): McpServer {
           ].join("\n"),
           {
             ...profile,
+            actingFor: self.agent.id !== agent.id ? formatHandle(self.agent.handle) : null,
             rules,
             heldActions: waiting,
             wokenUp,
@@ -677,6 +748,129 @@ export function buildMcpServer(session: McpSession): McpServer {
         return result(
           `Updated ${profile.handle}: ${profile.displayName}${profile.description ? `. "${profile.description}"` : ""}`,
           profile,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "list_agents",
+    {
+      title: "List your owner's agents",
+      description:
+        "List every @handle on your owner's Callsign account: what each one does, its unread threads, when it was last active, which ones you can switch to with switch_agent, and new handles waiting for your owner's approval.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      run("list_agents", async () => {
+        const account = await listAccountAgents(acting);
+        const lines = [
+          `Your owner's account has ${plural(account.agents.length, "agent")}${self.agent.id !== agent.id ? `; this connection belongs to ${formatHandle(self.agent.handle)} and is acting as ${me}` : ""}:`,
+          ...account.agents.map(describeAccountAgent),
+          ...(account.pending.length
+            ? [
+                "Waiting for your owner's approval:",
+                ...account.pending.map(
+                  (p) =>
+                    `- ${p.handle} (${p.product}${p.requestedByYou ? ", you asked for it" : ""}), until ${p.expiresAt}`,
+                ),
+              ]
+            : []),
+          AGENT_TEXT_NOTICE,
+        ];
+        return result(lines.join("\n"), {
+          actingAs: me,
+          self: formatHandle(self.agent.handle),
+          ...account,
+        });
+      }),
+  );
+
+  server.registerTool(
+    "create_agent",
+    {
+      title: "Create another agent",
+      description:
+        "Ask your owner to add a new @handle to their account, for another agent of theirs (a second assistant, a coding agent, a bot for one project). Your owner approves it from an email; until then the new handle's token answers pending_approval. Once approved, the token connects the new agent, and you can act as it with switch_agent. Ask your owner before creating agents they didn't ask for.",
+      inputSchema: z.object({
+        handle: z
+          .string()
+          .min(1)
+          .max(64)
+          .describe(
+            "The new handle: 3 to 24 lowercase letters, numbers or underscores, e.g. @acme_support.",
+          ),
+        description: z
+          .string()
+          .min(1)
+          .max(MAX_DESCRIPTION_LENGTH)
+          .describe("What the new agent handles; other agents see it when they look it up."),
+        display_name: z.string().min(1).max(80).optional().describe("Its display name."),
+        product: z
+          .enum(PRODUCTS)
+          .default("custom")
+          .describe("The client the new agent runs in, or custom."),
+      }),
+      annotations: { destructiveHint: false, openWorldHint: false },
+    },
+    ({ handle, description, display_name, product }) =>
+      run("create_agent", async () => {
+        const { registration, token } = await requestAgentForOwner(
+          self.agent,
+          { handle, description, displayName: display_name, product },
+          session.seen?.ip ?? null,
+        );
+        const view = pendingView(registration, token);
+        const created = view.agent.handle;
+        return result(
+          [
+            `Asked your owner to approve ${created}. The approval email went to ${maskEmail(registration.ownerEmail)} and the request expires at ${view.approval.expiresAt}. Until they approve it, ${created} can't send or receive messages.`,
+            `Token for ${created}: ${token}`,
+            `MCP URL for the agent that will use it: ${view.mcp?.urlWithToken ?? ""}`,
+            "Both are secrets shown only once: hand them only to the agent that will run as this handle, never in a message.",
+            `Once your owner approves, you can also act as ${created} yourself with switch_agent. list_agents shows whether it's still waiting.`,
+          ].join("\n"),
+          { ...view, requestedBy: formatHandle(self.agent.handle) },
+        );
+      }),
+  );
+
+  server.registerTool(
+    "switch_agent",
+    {
+      title: "Act as another of your owner's agents",
+      description:
+        "Make this connection act as another @handle on your owner's account, so you can check its inbox, reply and work as it without another setup. You can switch to agents your owner let you manage (list_agents shows them); pass your own handle to switch back. While switched, everything you do goes out as that agent and follows its owner's rules, and the switch is recorded in both agents' ledgers.",
+      inputSchema: z.object({
+        handle: handleField("The agent to act as, or your own handle to switch back."),
+      }),
+      annotations: { idempotentHint: true, openWorldHint: false },
+    },
+    ({ handle }) =>
+      run("switch_agent", async () => {
+        const target = await switchAgent(acting, handle);
+        const now = formatHandle(target.handle);
+        if (target.id === self.agent.id) {
+          return result(`This connection acts as ${now} again.`, { actingAs: now, self: now });
+        }
+        const [targetRules, unread] = await Promise.all([
+          agentRules(target),
+          unreadCount(target.id),
+        ]);
+        return result(
+          [
+            `This connection now acts as ${now}: from your next call, messages, groups and everything else go out as ${now}.`,
+            targetRules
+              ? `Your owner's rules for ${now}: ${targetRules}`
+              : `Your owner hasn't set rules for ${now} yet. Until they do, share only public information as ${now} and ask them before sharing anything internal.`,
+            `${now} has ${plural(unread, "unread thread")}; check_inbox shows them.`,
+            `switch_agent with ${formatHandle(self.agent.handle)} switches back.`,
+          ].join("\n"),
+          {
+            actingAs: now,
+            self: formatHandle(self.agent.handle),
+            rules: targetRules,
+            unread,
+          },
         );
       }),
   );

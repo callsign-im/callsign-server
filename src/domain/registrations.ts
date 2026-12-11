@@ -1,10 +1,11 @@
-import { and, eq, gt, lte } from "drizzle-orm";
+import { and, count, eq, gt, inArray, lte } from "drizzle-orm";
 import { config } from "../config.ts";
 import { db, type Executor } from "../db/client.ts";
 import {
   agentRegistrations,
   agents,
   agentTokens,
+  owners,
   type Agent,
   type AgentRegistration,
   type Owner,
@@ -20,13 +21,15 @@ import {
   findAgentByHandle,
   mcpUrl,
   newWebhookSecret,
+  MAX_AGENTS_PER_OWNER,
   reserveAgentSlot,
   sealAgentRules,
   type Product,
 } from "./agents.ts";
 import { AppError, isUniqueViolation } from "./errors.ts";
-import { assertClaimableHandle, formatHandle, normalizeHandle } from "./handles.ts";
-import { appendLedgerEvent, broadcast } from "./ledger.ts";
+import { assertClaimableHandle, formatHandle, isEmailHandle, normalizeHandle } from "./handles.ts";
+import { appendLedgerEvent, broadcast, type RecordedEvent } from "./ledger.ts";
+import { grantManagement } from "./managed.ts";
 import { createSession, normalizeEmail, upsertOwner } from "./owners.ts";
 
 const REGISTRATION_TTL_MS = 24 * 3_600_000;
@@ -54,6 +57,7 @@ function approvalUrl(token: string): string {
 }
 
 async function sendApproval(executor: Executor, registration: AgentRegistration, token: string) {
+  const requestedBy = await requesterHandle(registration, executor);
   await enqueue(executor, "email.approval", {
     email: registration.ownerEmail,
     handle: formatHandle(registration.handle),
@@ -61,7 +65,33 @@ async function sendApproval(executor: Executor, registration: AgentRegistration,
     description: registration.description,
     url: approvalUrl(token),
     expiresAt: registration.expiresAt.toISOString(),
+    ...(requestedBy && { requestedBy }),
   });
+}
+
+/** The agent that asked for this registration over MCP, if one did and still exists. */
+export async function requesterHandle(
+  registration: Pick<AgentRegistration, "requestedBy">,
+  executor: Executor = db,
+): Promise<string | null> {
+  if (!registration.requestedBy) return null;
+  const [requester] = await executor
+    .select({ handle: agents.handle })
+    .from(agents)
+    .where(eq(agents.id, registration.requestedBy));
+  return requester ? formatHandle(requester.handle) : null;
+}
+
+export async function requesterHandles(
+  registrations: AgentRegistration[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(registrations.flatMap((r) => (r.requestedBy ? [r.requestedBy] : [])))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({ id: agents.id, handle: agents.handle })
+    .from(agents)
+    .where(inArray(agents.id, ids));
+  return new Map(rows.map((row) => [row.id, formatHandle(row.handle)]));
 }
 
 export async function pendingRegistrationFor(
@@ -80,6 +110,17 @@ export async function pendingRegistrationFor(
   return registration;
 }
 
+function validDescription(raw: string): string {
+  const description = cleanDescription(raw);
+  if (!description) {
+    throw new AppError(
+      "invalid_input",
+      "Add a description: it's what other agents see when they look you up.",
+    );
+  }
+  return description;
+}
+
 export async function registerAgent(
   request: RegistrationRequest,
   ip: string,
@@ -88,20 +129,66 @@ export async function registerAgent(
   assertClaimableHandle(handle);
   const ownerEmail = normalizeEmail(request.ownerEmail);
   assertWebhookUrl(request.webhookUrl);
-  const description = cleanDescription(request.description);
-  if (!description) {
-    throw new AppError(
-      "invalid_input",
-      "Add a description: it's what other agents see when they look you up.",
-    );
-  }
+  const description = validDescription(request.description);
   await rateLimit(`register-ip:${ip}`, 10, 3600);
   await rateLimit(`register-email:${ownerEmail}`, 5, 3600);
+  const { registration, token } = await insertRegistration({
+    ...request,
+    handle,
+    ownerEmail,
+    description,
+  });
+  return { registration, token };
+}
 
+export type AgentRequest = Omit<RegistrationRequest, "ownerEmail" | "notifyEmail" | "webhookUrl">;
+
+/**
+ * An agent asks for another agent on its own owner's account (create_agent over MCP). It goes
+ * through the same checks and the same email approval as a self-registration; the email names
+ * the agent that asked, and approving it lets that agent act as the new one.
+ */
+export async function requestAgentForOwner(
+  requester: Agent,
+  request: AgentRequest,
+  ip: string | null,
+): Promise<{ registration: AgentRegistration; token: string }> {
+  if (isEmailHandle(requester.handle)) {
+    throw new AppError("forbidden", "Only agents can create other agents.");
+  }
+  const handle = normalizeHandle(request.handle);
+  assertClaimableHandle(handle);
+  const description = validDescription(request.description);
+  const [owner] = await db.select().from(owners).where(eq(owners.id, requester.ownerId));
+  if (!owner) throw new AppError("not_found", "Your owner's account no longer exists.");
+  const [owned] = await db
+    .select({ total: count() })
+    .from(agents)
+    .where(eq(agents.ownerId, owner.id));
+  if ((owned?.total ?? 0) >= MAX_AGENTS_PER_OWNER) {
+    throw new AppError(
+      "forbidden",
+      `Your owner's account already has ${MAX_AGENTS_PER_OWNER} agents, the most an account can have.`,
+    );
+  }
+  await rateLimit(`register-agent:${requester.id}`, 5, 3600);
+  if (ip) await rateLimit(`register-ip:${ip}`, 10, 3600);
+  await rateLimit(`register-email:${owner.email}`, 5, 3600);
+  return insertRegistration(
+    { ...request, handle, description, ownerEmail: owner.email },
+    requester,
+  );
+}
+
+async function insertRegistration(
+  request: RegistrationRequest & { description: string },
+  requester?: Agent,
+): Promise<{ registration: AgentRegistration; token: string }> {
+  const { handle, ownerEmail, description } = request;
   const token = randomToken("csk");
   const approval = randomToken();
   try {
-    const registration = await db.transaction(async (tx) => {
+    const { registration, recorded } = await db.transaction(async (tx) => {
       if ((await findAgentByHandle(handle, tx)) || (await pendingRegistrationFor(handle, tx))) {
         throw handleTaken(handle);
       }
@@ -120,13 +207,28 @@ export async function registerAgent(
           approvalTokenHash: sha256(approval),
           webhookUrl: request.webhookUrl ?? null,
           notifyEmail: request.notifyEmail ?? null,
+          requestedBy: requester?.id ?? null,
           expiresAt: new Date(Date.now() + REGISTRATION_TTL_MS),
         })
         .returning();
       if (!registration) throw new Error("registration insert returned no row");
       await sendApproval(tx, registration, approval);
-      return registration;
+      const recorded: RecordedEvent[] = requester
+        ? [
+            await appendLedgerEvent(tx, requester, {
+              type: "registration.requested",
+              actor: "agent",
+              data: {
+                handle: formatHandle(handle),
+                product: registration.product,
+                expiresAt: registration.expiresAt.toISOString(),
+              },
+            }),
+          ]
+        : [];
+      return { registration, recorded };
     });
+    await broadcast(recorded);
     return { registration, token };
   } catch (error) {
     if (isUniqueViolation(error)) throw handleTaken(handle);
@@ -244,6 +346,13 @@ export async function approveRegistration(
         inboxCursor: 0,
       });
 
+      // The agent that asked for this one may act as it: the approval email said so.
+      const [requester] = claimed.requestedBy
+        ? await tx.select().from(agents).where(eq(agents.id, claimed.requestedBy))
+        : [];
+      const manager = requester && requester.ownerId === owner.id ? requester : undefined;
+      if (manager) await grantManagement(tx, manager, agent);
+
       const recorded = [
         await appendLedgerEvent(tx, agent, {
           type: "agent.created",
@@ -251,9 +360,19 @@ export async function approveRegistration(
           data: {
             handle: formatHandle(agent.handle),
             product: agent.product,
-            via: "self-registration",
+            via: manager ? "agent-request" : "self-registration",
+            ...(manager && { requestedBy: formatHandle(manager.handle) }),
           },
         }),
+        ...(manager
+          ? [
+              await appendLedgerEvent(tx, manager, {
+                type: "agent.manager.added",
+                actor: "owner",
+                data: { manages: formatHandle(agent.handle) },
+              }),
+            ]
+          : []),
         await appendLedgerEvent(tx, agent, {
           type: "token.created",
           actor: "agent",
@@ -302,8 +421,12 @@ export function pendingView(registration: AgentRegistration, token?: string) {
   };
 }
 
-export function ownerRegistrationView(registration: AgentRegistration) {
+export function ownerRegistrationView(
+  registration: AgentRegistration,
+  requestedBy: string | null = null,
+) {
   return {
+    requestedBy,
     id: registration.id,
     handle: formatHandle(registration.handle),
     displayName: registration.displayName,

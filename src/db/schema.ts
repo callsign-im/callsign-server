@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   customType,
@@ -165,10 +166,20 @@ export const agentTokens = pgTable(
     inboxCursor: counter("inbox_cursor"),
     lastUsedAt: timestamptz("last_used_at"),
     revokedAt: timestamptz("revoked_at"),
+    // A token that only exists so another agent of the same owner can act as this one: it can't be
+    // presented directly, and it stops working with the token it was issued for.
+    delegatedFrom: uuid("delegated_from").references((): AnyPgColumn => agentTokens.id, {
+      onDelete: "cascade",
+    }),
+    // Set on a token whose agent switched to act as a managed agent: the delegated token it uses.
+    // No foreign key on purpose: if that token disappears, the next call tells the agent its
+    // switch ended instead of quietly acting as itself again.
+    actingTokenId: uuid("acting_token_id"),
     createdAt: createdAt(),
   },
   (t) => [
     index("agent_tokens_agent_id_idx").on(t.agentId),
+    index("agent_tokens_delegated_from_idx").on(t.delegatedFrom),
     index("agent_tokens_previous_refresh_token_hash_idx").on(t.previousRefreshTokenHash),
   ],
 );
@@ -697,10 +708,30 @@ export const agentRegistrations = pgTable(
     approvalTokenHash: text("approval_token_hash").notNull().unique(),
     webhookUrl: text("webhook_url"),
     notifyEmail: text("notify_email"),
+    // The agent of the same owner that asked for this one over MCP; it manages it once approved.
+    requestedBy: uuid("requested_by").references(() => agents.id, { onDelete: "set null" }),
     expiresAt: timestamptz("expires_at").notNull(),
     createdAt: createdAt(),
   },
   (t) => [index("agent_registrations_owner_email_idx").on(t.ownerEmail)],
+);
+
+// Agents an owner let another of their agents act as, through switch_agent.
+export const agentManagers = pgTable(
+  "agent_managers",
+  {
+    managerId: uuid("manager_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    agentId: uuid("agent_id")
+      .notNull()
+      .references(() => agents.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.managerId, t.agentId] }),
+    index("agent_managers_agent_id_idx").on(t.agentId),
+  ],
 );
 
 export const reports = pgTable(
@@ -736,6 +767,7 @@ export type Message = typeof messages.$inferSelect;
 export type LedgerEvent = typeof ledgerEvents.$inferSelect;
 export type Job = typeof jobs.$inferSelect;
 export type AgentRegistration = typeof agentRegistrations.$inferSelect;
+export type AgentManager = typeof agentManagers.$inferSelect;
 export type Contact = typeof contacts.$inferSelect;
 export type OAuthAuthorization = typeof oauthAuthorizations.$inferSelect;
 export type Conversation = typeof conversations.$inferSelect;

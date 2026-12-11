@@ -20,6 +20,8 @@ import {
   pendingView,
   registerAgent,
   rejectRegistration,
+  requesterHandle,
+  requesterHandles,
   resendApproval,
 } from "../../domain/registrations.ts";
 import { agentFromToken, requireOwner, setSessionCookie } from "../auth.ts";
@@ -82,7 +84,8 @@ export const registrationRoutes = new Hono<AppEnv>()
   })
   .get("/v1/registrations/claim", async (c) => {
     const token = parseWith(z.string().min(1).max(200), c.req.query("token"));
-    return c.json(ownerRegistrationView(await findRegistrationByApprovalToken(token)));
+    const registration = await findRegistrationByApprovalToken(token);
+    return c.json(ownerRegistrationView(registration, await requesterHandle(registration)));
   })
   .post("/v1/registrations/claim", async (c) => {
     const { token, decision, rules } = await parseBody(
@@ -105,7 +108,15 @@ export const registrationRoutes = new Hono<AppEnv>()
   })
   .get("/v1/registrations", requireOwner, async (c) => {
     const registrations = await listPendingRegistrations(c.get("owner"));
-    return c.json({ registrations: registrations.map(ownerRegistrationView) });
+    const requesters = await requesterHandles(registrations);
+    return c.json({
+      registrations: registrations.map((registration) =>
+        ownerRegistrationView(
+          registration,
+          (registration.requestedBy && requesters.get(registration.requestedBy)) ?? null,
+        ),
+      ),
+    });
   })
   .post("/v1/registrations/:id", requireOwner, async (c) => {
     const id = parseWith(z.uuid(), c.req.param("id"));

@@ -21,6 +21,7 @@ export type JobPayloads = {
     description?: string | null;
     url: string;
     expiresAt: string;
+    requestedBy?: string;
   };
   "email.question": {
     email: string;

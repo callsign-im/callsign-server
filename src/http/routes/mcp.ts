@@ -4,6 +4,7 @@ import type { Agent } from "../../db/schema.ts";
 import { agentRules } from "../../domain/agents.ts";
 import { AppError } from "../../domain/errors.ts";
 import { latestHandoff } from "../../domain/handoffs.ts";
+import { resolveActing } from "../../domain/managed.ts";
 import { exposedTools } from "../../domain/tool-access.ts";
 import { OAUTH_SCOPE, resourceMetadataUrl } from "../../domain/oauth.ts";
 import { logger } from "../../lib/logger.ts";
@@ -46,13 +47,25 @@ async function serve(c: Context, token: string | undefined) {
     if (error instanceof AppError) return rejected(c, error, token !== undefined);
     throw error;
   }
-  const { agent, tokenId, client } = credential;
+  // A connection may have switched to act as another agent of the same owner (switch_agent).
+  const acting = await resolveActing(credential, seen);
+  const { agent, tokenId, client } = acting;
   const [rules, handoff, tools] = await Promise.all([
     agentRules(agent),
     latestHandoff(agent),
     exposedTools(agent),
   ]);
-  const session: McpSession = { agent, tokenId, client, seen, rules, handoff, tools };
+  const session: McpSession = {
+    agent,
+    tokenId,
+    client,
+    seen,
+    rules,
+    handoff,
+    tools,
+    self: acting.self,
+    ended: acting.ended,
+  };
   return handler.fetch(c.req.raw, {
     authInfo: { token: "redacted", clientId: agent.id, scopes: ["agent"], extra: { session } },
   });
