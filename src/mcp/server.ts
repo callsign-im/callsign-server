@@ -16,6 +16,7 @@ import {
   updateAgent,
 } from "../domain/agents.ts";
 import {
+  accessPage,
   clearActing,
   listAccountAgents,
   switchAgent,
@@ -613,7 +614,13 @@ function describeAccountAgent(a: AccountAgent): string {
     ...(a.status !== "active" ? [a.status] : []),
     `${plural(a.unread, "unread thread")}`,
     ...(a.lastSeenAt ? [`last active ${timeAgo(a.lastSeenAt)}`] : ["never connected"]),
-    ...(a.you ? [] : [a.canSwitch ? "you can switch to it" : "you can't switch to it"]),
+    ...(a.you
+      ? []
+      : [
+          a.canSwitch
+            ? "you can switch to it"
+            : `you can't switch to it yet; your owner can allow it at ${accessPage(a.handle)}`,
+        ]),
   ];
   return `- ${a.handle} (${a.product}, ${notes.join(", ")})${a.description ? `: ${quoteAgentText(a.description)}` : ""}`;
 }

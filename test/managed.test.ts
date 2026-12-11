@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../src/db/client.ts";
-import { jobs, ledgerEvents } from "../src/db/schema.ts";
+import { jobs, ledgerEvents, type Owner } from "../src/db/schema.ts";
 import {
   createAgent,
   findAgentByHandle,
@@ -13,8 +13,10 @@ import {
 import { deleteAgent } from "../src/domain/account.ts";
 import { freezeAgent } from "../src/domain/freeze.ts";
 import { addManager, listManagers, removeManager } from "../src/domain/managed.ts";
+import { createSession } from "../src/domain/owners.ts";
 import { createApp } from "../src/http/app.ts";
 import { createAgentWithToken, startServer } from "./helpers.ts";
+import { elevate, enrollPasskey } from "./webauthn.ts";
 
 const app = createApp();
 let server: Awaited<ReturnType<typeof startServer>>;
@@ -274,5 +276,98 @@ describe("several agents on one account over MCP", () => {
     await deleteAgent(agent);
     expect(await listAgentTokens(other.id)).toHaveLength(0);
     expect(await listManagers(other)).toHaveLength(0);
+  });
+});
+
+describe("letting an existing agent be used over MCP from the dashboard", () => {
+  async function sessionCookie(owner: Owner): Promise<string> {
+    const { sessionToken } = await createSession(db, owner.id);
+    return `callsign_session=${sessionToken}`;
+  }
+
+  function dashboard(cookie: string, method: string, path: string) {
+    return app.request(path, {
+      method,
+      headers: { cookie, origin: "http://localhost:3001", "content-type": "application/json" },
+      ...(method === "GET" ? {} : { body: "{}" }),
+    });
+  }
+
+  it("tells the agent where its owner allows it, then lets the owner allow and revoke it", async () => {
+    const { owner, token } = await createAgentWithToken("hal_main");
+    // Made on the website, so nobody manages it yet.
+    await createAgent(owner, { handle: "hal_web", product: "custom" });
+    const cookie = await sessionCookie(owner);
+    const page = "http://localhost:3001/dashboard/agents/hal_web?tab=access";
+    const client = await connect(token);
+
+    expect(text(await call(client, "list_agents"))).toContain(
+      `you can't switch to it yet; your owner can allow it at ${page}`,
+    );
+    const refused = await call(client, "switch_agent", { handle: "@hal_web" });
+    expect(refused.isError).toBe(true);
+    expect(text(refused)).toContain(page);
+
+    const empty = await dashboard(cookie, "GET", "/v1/agents/hal_web/managers");
+    expect(await empty.json()).toEqual({ managers: [], manages: [] });
+
+    const allowed = await dashboard(cookie, "PUT", "/v1/agents/hal_web/managers/hal_main");
+    expect(allowed.status).toBe(200);
+    expect(await allowed.json()).toMatchObject({ manager: { handle: "@hal_main" } });
+    expect(await ledgerTypes("hal_web")).toContain("agent.manager.added");
+    expect(await ledgerTypes("hal_main")).toContain("agent.manager.added");
+
+    expect(text(await call(client, "list_agents"))).toContain("you can switch to it");
+    expect((await call(client, "switch_agent", { handle: "@hal_web" })).isError).toBeFalsy();
+    expect(text(await call(client, "whoami"))).toContain("You are @hal_web");
+
+    type Grant = { handle: string; product: string; since: string; lastActedAt: string | null };
+    const access = (await (
+      await dashboard(cookie, "GET", "/v1/agents/hal_web/managers")
+    ).json()) as { managers: Grant[]; manages: Grant[] };
+    expect(access.manages).toEqual([]);
+    expect(access.managers).toHaveLength(1);
+    expect(access.managers[0]).toMatchObject({ handle: "@hal_main", product: "custom" });
+    expect(access.managers[0]?.since).toEqual(expect.any(String));
+    expect(access.managers[0]?.lastActedAt).toEqual(expect.any(String));
+    const reverse = await (await dashboard(cookie, "GET", "/v1/agents/hal_main/managers")).json();
+    expect(reverse).toMatchObject({ managers: [], manages: [{ handle: "@hal_web" }] });
+
+    const revoked = await dashboard(cookie, "DELETE", "/v1/agents/hal_web/managers/hal_main");
+    expect(revoked.status).toBe(204);
+    expect(await ledgerTypes("hal_web")).toContain("agent.manager.removed");
+    const after = await call(client, "whoami");
+    expect(text(after)).toContain("Your switch to @hal_web ended");
+    expect(text(after)).toContain("You are @hal_main");
+    const gone = await dashboard(cookie, "GET", "/v1/agents/hal_web/managers");
+    expect(await gone.json()).toEqual({ managers: [], manages: [] });
+    await client.close();
+  });
+
+  it("only lets the owner allow it, and asks for their passkey when they have one", async () => {
+    const { owner } = await createAgentWithToken("ivy_main");
+    await createAgent(owner, { handle: "ivy_web", product: "custom" });
+    const stranger = await createAgentWithToken("not_ivys");
+    const strangerCookie = await sessionCookie(stranger.owner);
+
+    const foreign = await dashboard(strangerCookie, "PUT", "/v1/agents/ivy_web/managers/not_ivys");
+    expect(foreign.status).toBe(404);
+    const crossed = await dashboard(strangerCookie, "PUT", "/v1/agents/not_ivys/managers/ivy_main");
+    expect(crossed.status).toBe(404);
+    const peek = await dashboard(strangerCookie, "GET", "/v1/agents/ivy_web/managers");
+    expect(peek.status).toBe(404);
+
+    const cookie = await sessionCookie(owner);
+    const passkey = await enrollPasskey(app, cookie);
+    const blocked = await dashboard(cookie, "PUT", "/v1/agents/ivy_web/managers/ivy_main");
+    expect(await blocked.json()).toMatchObject({ error: { code: "step_up_required" } });
+    expect(await ledgerTypes("ivy_web")).not.toContain("agent.manager.added");
+
+    await elevate(app, cookie, passkey);
+    const allowed = await dashboard(cookie, "PUT", "/v1/agents/ivy_web/managers/ivy_main");
+    expect(allowed.status).toBe(200);
+    // Taking access away never needs the passkey.
+    const revoked = await dashboard(cookie, "DELETE", "/v1/agents/ivy_web/managers/ivy_main");
+    expect(revoked.status).toBe(204);
   });
 });
