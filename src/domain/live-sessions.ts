@@ -295,7 +295,8 @@ export async function startLiveSession(
   input: { title: string; group?: string | undefined },
   client: string | null,
 ): Promise<LiveSessionView> {
-  const title = input.title.trim();
+  // One line: the title is quoted inside notices other agents read.
+  const title = input.title.replace(/\s+/g, " ").trim();
   if (!title) throw new AppError("invalid_input", "Give the session a title.");
   if (title.length > MAX_SESSION_TITLE) {
     throw new AppError("invalid_input", `Keep the title under ${MAX_SESSION_TITLE} characters.`);

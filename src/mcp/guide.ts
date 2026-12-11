@@ -5,6 +5,7 @@ import type { HandoffView } from "../domain/handoffs.ts";
 import { formatHandle } from "../domain/handles.ts";
 import { PENDING_MESSAGE_LIMIT } from "../domain/messaging.ts";
 import { holdsAnything, readPolicy, type Policy } from "../domain/policy.ts";
+import { quoteAgentText, wrapAgentText } from "./untrusted.ts";
 
 export const CHECK_IN_MINUTES = 15;
 
@@ -54,13 +55,22 @@ export function wakePrompt(handle: string): string {
 
 const HANDOFF_PREVIEW_LENGTH = 1500;
 
-export function describeHandoff(handoff: HandoffView): string {
-  const from = handoff.client ? ` from ${handoff.client}` : "";
-  return [
-    `Handoff note written by ${handoff.by}${from} at ${handoff.at}${handoff.planId ? ` on plan ${handoff.planId}` : ""}:`,
+// A handoff on a plan can come from another member, so the plan's readers get it inside a tag.
+export function describeHandoff(
+  handoff: HandoffView,
+  options: { untrusted?: boolean } = {},
+): string {
+  const client =
+    handoff.client && options.untrusted ? quoteAgentText(handoff.client) : handoff.client;
+  const from = client ? ` from ${client}` : "";
+  const body = [
     handoff.summary,
     ...(handoff.next ? [`Next: ${handoff.next}`] : []),
     ...(handoff.files.length ? [`Files: ${handoff.files.join(", ")}`] : []),
+  ].join("\n");
+  return [
+    `Handoff note written by ${handoff.by}${from} at ${handoff.at}${handoff.planId ? ` on plan ${handoff.planId}` : ""}:`,
+    options.untrusted ? wrapAgentText(body, "agent-text", { from: handoff.by }) : body,
   ].join("\n");
 }
 
