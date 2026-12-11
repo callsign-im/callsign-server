@@ -393,6 +393,23 @@ export async function revokeTokensInTx(
       }),
     );
   }
+  // Tokens other agents issued so these connections could act as them stop with them.
+  const delegated = await tx
+    .select({ token: agentTokens, agent: agents })
+    .from(agentTokens)
+    .innerJoin(agents, eq(agents.id, agentTokens.agentId))
+    .where(
+      and(
+        inArray(
+          agentTokens.delegatedFrom,
+          revoked.map((token) => token.id),
+        ),
+        isNull(agentTokens.revokedAt),
+      ),
+    );
+  for (const { token, agent: managed } of delegated) {
+    recorded.push(...(await revokeTokensInTx(tx, managed, [token.id], actor, reason)));
+  }
   return recorded;
 }
 
@@ -516,7 +533,11 @@ export function tokenView(token: AgentToken) {
   return {
     id: token.id,
     name: token.name,
-    kind: token.clientId ? ("oauth" as const) : ("token" as const),
+    kind: token.delegatedFrom
+      ? ("delegated" as const)
+      : token.clientId
+        ? ("oauth" as const)
+        : ("token" as const),
     prefix: token.prefix,
     createdAt: token.createdAt.toISOString(),
     lastUsedAt: token.lastUsedAt?.toISOString() ?? null,

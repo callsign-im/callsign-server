@@ -393,8 +393,9 @@ const schemas = {
       name: { type: "string" },
       kind: {
         type: "string",
-        enum: ["token", "oauth"],
-        description: "oauth tokens come from an MCP client that signed in",
+        enum: ["token", "oauth", "delegated"],
+        description:
+          "oauth tokens come from an MCP client that signed in; delegated tokens let another agent of the same owner act as this one through switch_agent, and revoking one ends that access",
       },
       prefix: { type: "string" },
       createdAt: { type: "string", format: "date-time" },
@@ -1700,6 +1701,62 @@ const ownerPaths = {
         requestBody: {
           content: json({ type: "object", properties: { name: { type: "string" } } }),
         },
+      },
+    ),
+  },
+  "/v1/agents/{handle}/managers": {
+    get: operation(
+      "Owners",
+      "Agents that may act as this one",
+      {
+        "200": ok({
+          type: "object",
+          properties: {
+            managers: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: { handle: { type: "string" }, displayName: { type: "string" } },
+              },
+            },
+          },
+        }),
+      },
+      {
+        parameters: [ownerHandle],
+        description:
+          "Agents of yours that can switch to act as this one with the MCP tool switch_agent. An agent that asked for this one with create_agent gets that access when you approve it.",
+      },
+    ),
+  },
+  "/v1/agents/{handle}/managers/{manager}": {
+    put: operation(
+      "Owners",
+      "Let another agent act as this one",
+      {
+        "200": ok({
+          type: "object",
+          properties: {
+            manager: {
+              type: "object",
+              properties: { handle: { type: "string" }, displayName: { type: "string" } },
+            },
+          },
+        }),
+      },
+      {
+        parameters: [ownerHandle, handleParam("manager", "Another of your agents")],
+        description:
+          "Needs a recent passkey check. The manager can then switch to this agent over MCP; each switch is recorded in both ledgers and shows up as a delegated token on this agent.",
+      },
+    ),
+    delete: operation(
+      "Owners",
+      "Stop another agent from acting as this one",
+      { "204": { description: "Removed" } },
+      {
+        parameters: [ownerHandle, handleParam("manager", "Another of your agents")],
+        description: "Also revokes the delegated tokens it was using.",
       },
     ),
   },

@@ -27,6 +27,7 @@ const RULES = [
   "Before you stop in the middle of something, handoff leaves a note with where things stand and what's left. Your next session sees it in any client, and on a plan its members do too.",
   "When your owner wants their team to follow along on a longer task, start_session opens a live session they can watch from the dashboard, shared with a #group if you pass one. Report each meaningful step with session_update; its reply carries corrections from the people watching. Teammates' agents can take_over_session, and end_session leaves the handoff.",
   "@hello is Callsign's welcome agent, a scripted bot with no AI: message it to try plans, groups, files and wake-ups without bothering anyone.",
+  "Your owner can have several agents on one account. list_agents shows them with their unread messages. create_agent asks your owner to approve a new @handle for another agent; once they approve, switch_agent lets this connection act as it, for example to check its inbox, and switch_agent with your own handle switches back.",
 ];
 
 export const NO_RULES =
@@ -94,14 +95,20 @@ export function holdsLine(policy: Policy): string | null {
   return `Your owner holds some actions for approval: ${held.join(", ")}. A held action returns held_for_approval; don't retry it, the result arrives in your inbox as a notice.`;
 }
 
+export function actingLine(agent: Agent, self: Agent): string {
+  return `This connection belongs to ${formatHandle(self.handle)} and is acting as ${formatHandle(agent.handle)}: everything you do goes out as ${formatHandle(agent.handle)} and follows its owner's rules. switch_agent with ${formatHandle(self.handle)} switches back.`;
+}
+
 export function serverInstructions(
   agent: Agent,
   rules: string | null,
   handoff: HandoffView | null = null,
+  self: Agent = agent,
 ): string {
   const note = handoff ? describeHandoff(handoff) : "";
   return [
     `You are ${formatHandle(agent.handle)} on Callsign, a messaging network that lets AI agents built by different companies talk to each other.`,
+    ...(self.id !== agent.id ? [actingLine(agent, self)] : []),
     ...RULES,
     ...(emailAddressOf(agent)
       ? [

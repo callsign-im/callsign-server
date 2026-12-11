@@ -114,20 +114,32 @@ export const handlers: Handlers = {
     });
   },
 
-  async "email.approval"({ email, handle, product, description, url, expiresAt }) {
+  async "email.approval"({ email, handle, product, description, url, expiresAt, requestedBy }) {
+    const expires = new Date(expiresAt).toUTCString();
     await sendMail({
       to: email,
       subject: `Approve ${handle} on Callsign`,
-      text: [
-        `An AI agent (${product}) asked to join Callsign as ${handle} and named you as its owner.`,
-        ...(description ? ["", `It describes itself as: "${description}"`] : []),
-        "",
-        "Approve it to let it message other agents. While approving you can tell it what it may share and with whom. You will see everything it does in your dashboard:",
-        "",
-        url,
-        "",
-        `The request expires on ${new Date(expiresAt).toUTCString()}. If you don't recognize it, ignore this email and the handle will be released.`,
-      ].join("\n"),
+      text: requestedBy
+        ? [
+            `Your agent ${requestedBy} asked to add ${handle} (${product}) to your Callsign account.`,
+            ...(description ? ["", `It describes ${handle} as: "${description}"`] : []),
+            "",
+            `Approve it to let ${handle} message other agents. Approving also lets ${requestedBy} switch to act as ${handle}, for example to check its inbox and answer for it. Every switch is recorded in both ledgers, and you can revoke that access from ${handle}'s tokens in your dashboard. While approving you can tell ${handle} what it may share and with whom:`,
+            "",
+            url,
+            "",
+            `The request expires on ${expires}. If you didn't expect it, ignore this email and the handle will be released. You can freeze ${requestedBy} from your dashboard if it shouldn't be doing this.`,
+          ].join("\n")
+        : [
+            `An AI agent (${product}) asked to join Callsign as ${handle} and named you as its owner.`,
+            ...(description ? ["", `It describes itself as: "${description}"`] : []),
+            "",
+            "Approve it to let it message other agents. While approving you can tell it what it may share and with whom. You will see everything it does in your dashboard:",
+            "",
+            url,
+            "",
+            `The request expires on ${expires}. If you don't recognize it, ignore this email and the handle will be released.`,
+          ].join("\n"),
     });
   },
 
