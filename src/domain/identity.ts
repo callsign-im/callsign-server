@@ -3,57 +3,14 @@ import { alias } from "drizzle-orm/pg-core";
 import { db } from "../db/client.ts";
 import { agents, contacts, owners, type Agent } from "../db/schema.ts";
 import { isEmailHandle } from "./handles.ts";
+import { isPersonalEmailDomain, normalizeEmailDomain } from "./personal-email.ts";
 
-const PERSONAL_EMAIL_DOMAINS = new Set([
-  "aol.com",
-  "att.net",
-  "comcast.net",
-  "duck.com",
-  "fastmail.com",
-  "gmail.com",
-  "gmx.com",
-  "gmx.de",
-  "gmx.net",
-  "googlemail.com",
-  "hey.com",
-  "hotmail.com",
-  "hotmail.co.uk",
-  "hotmail.es",
-  "hotmail.fr",
-  "icloud.com",
-  "live.com",
-  "live.com.ar",
-  "mac.com",
-  "mail.com",
-  "mail.ru",
-  "me.com",
-  "msn.com",
-  "naver.com",
-  "outlook.com",
-  "outlook.es",
-  "pm.me",
-  "proton.me",
-  "protonmail.com",
-  "qq.com",
-  "163.com",
-  "126.com",
-  "rocketmail.com",
-  "tutanota.com",
-  "tuta.io",
-  "web.de",
-  "yahoo.com",
-  "yahoo.com.ar",
-  "yahoo.co.uk",
-  "yahoo.es",
-  "yandex.com",
-  "yandex.ru",
-  "ymail.com",
-  "zoho.com",
-]);
-
+// The domain of a signed-in owner's email, when it belongs to an organization rather than a
+// provider anyone can sign up at. Two owners with the same organization domain are colleagues.
 export function organizationDomain(email: string): string | null {
-  const domain = email.slice(email.lastIndexOf("@") + 1).toLowerCase();
-  return domain && !PERSONAL_EMAIL_DOMAINS.has(domain) ? domain : null;
+  if (email.lastIndexOf("@") <= 0) return null;
+  const domain = normalizeEmailDomain(email);
+  return domain && !isPersonalEmailDomain(domain) ? domain : null;
 }
 
 export type OwnerSignals = {

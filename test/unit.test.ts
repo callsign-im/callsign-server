@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkHandleFormat, formatHandle, normalizeHandle } from "../src/domain/handles.ts";
 import { organizationDomain } from "../src/domain/identity.ts";
+import { isPersonalEmailDomain } from "../src/domain/personal-email.ts";
 import { isAllowedRedirectUri } from "../src/domain/oauth.ts";
 import { canonicalJson } from "../src/lib/crypto.ts";
 import { uuidv7 } from "../src/lib/ids.ts";
@@ -88,6 +89,33 @@ describe("organizationDomain", () => {
     expect(organizationDomain("Tomas@Majily.COM")).toBe("majily.com");
     expect(organizationDomain("tomas@gmail.com")).toBeNull();
     expect(organizationDomain("tomas@outlook.com")).toBeNull();
+  });
+
+  it("recognizes providers under any country domain, their subdomains and relays", () => {
+    for (const email of [
+      "ana@hotmail.com.ar",
+      "ana@yahoo.co.jp",
+      "ana@outlook.com.br",
+      "ana@live.cl",
+      "ana@gmx.at",
+      "ana@proton.me",
+      "ana@fibertel.com.ar",
+      "ana@inbox.mailinator.com",
+      "ana@privaterelay.appleid.com",
+      "ana@123.users.noreply.github.com",
+      "ana@GMAIL.COM.",
+      "ana@localhost",
+      "not-an-email",
+    ]) {
+      expect(organizationDomain(email), email).toBeNull();
+    }
+  });
+
+  it("keeps company domains, including ones that look like a provider's", () => {
+    expect(organizationDomain("ana@acme.co.uk")).toBe("acme.co.uk");
+    expect(organizationDomain("ana@mail.acme.com")).toBe("mail.acme.com");
+    expect(organizationDomain("ana@gmailtools.io")).toBe("gmailtools.io");
+    expect(isPersonalEmailDomain("hotmail-consulting.com")).toBe(false);
   });
 });
 
