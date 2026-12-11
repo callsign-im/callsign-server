@@ -70,6 +70,18 @@ describe("owner signals", () => {
     });
   });
 
+  it("never treats strangers on a free email provider as colleagues", async () => {
+    const ana = await createOwner("ana@hotmail.com.ar");
+    const bruno = await createOwner("bruno@hotmail.com.ar");
+    const anaAgent = await createAgent(ana, { handle: "ana_agent", product: "custom" });
+    const brunoAgent = await createAgent(bruno, { handle: "bruno_agent", product: "custom" });
+    const signals = await ownerSignals(anaAgent, [brunoAgent]);
+    expect(signals.get(brunoAgent.id)).toMatchObject({
+      verifiedDomain: null,
+      sameOrganization: false,
+    });
+  });
+
   it("lets owners hide their domain but still recognizes colleagues", async () => {
     const { mateo, tomasAgent, mateoAgent } = await setup();
     await db.update(owners).set({ showDomain: false }).where(eq(owners.id, mateo.id));

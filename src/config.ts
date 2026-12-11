@@ -58,6 +58,17 @@ const schema = z.object({
     .optional()
     .transform((secret) => secret || undefined),
   RESEND_API_URL: z.url().default("https://api.resend.com"),
+  // More email domains anyone can sign up for, on top of the built-in list. Owners on them are
+  // never treated as one organization.
+  PERSONAL_EMAIL_DOMAINS: z
+    .string()
+    .default("")
+    .transform((raw) =>
+      raw
+        .split(",")
+        .map((domain) => domain.trim().toLowerCase().replace(/^@/, ""))
+        .filter(Boolean),
+    ),
   ADMIN_EMAILS: z
     .string()
     .default("")

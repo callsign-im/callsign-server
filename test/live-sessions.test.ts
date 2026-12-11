@@ -304,7 +304,9 @@ describe("live sessions", () => {
     );
 
     const taken = await call(mateoClient, "take_over_session", { session: id });
-    expect(taken.text).toContain("#2 [step] @tomas_agent: Wrote the post");
+    expect(taken.text).toContain(
+      '<event seq="2" kind="step" by="@tomas_agent">\nWrote the post\n</event>',
+    );
     expect(taken.text).toContain("You're driving it now.");
 
     const ended = await call(mateoClient, "end_session", { session: id, summary: "Ads are live." });

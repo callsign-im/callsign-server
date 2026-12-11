@@ -146,8 +146,14 @@ function parseDue(raw: string | undefined): Date | null {
   return date;
 }
 
-function cleanText(raw: string | undefined, max: number, what: string): string | null {
-  const text = raw?.trim();
+// Titles stay on one line: they're quoted inside notices and tool results that other agents read.
+function cleanText(
+  raw: string | undefined,
+  max: number,
+  what: string,
+  { singleLine = false } = {},
+): string | null {
+  const text = (singleLine ? raw?.replace(/\s+/g, " ") : raw)?.trim();
   if (!text) return null;
   if (text.length > max)
     throw new AppError("invalid_input", `${what} is limited to ${max} characters.`);
@@ -210,7 +216,7 @@ function draftTasks(
     }
     if (taken.has(key)) throw new AppError("invalid_input", `Two tasks use the id "${key}".`);
     taken.add(key);
-    const title = cleanText(input.title, MAX_TITLE_LENGTH, "A task title");
+    const title = cleanText(input.title, MAX_TITLE_LENGTH, "A task title", { singleLine: true });
     if (!title) throw new AppError("invalid_input", "Every task needs a title.");
     const assignee = input.assignee
       ? members.find((member) => member.handle === normalizeHandle(input.assignee ?? ""))
@@ -398,7 +404,7 @@ export async function createPlan(
   input: { with: string; title: string; tasks: TaskInput[] },
 ): Promise<PlanView> {
   await rateLimit(`plans:${agent.id}`, 30, 3600);
-  const title = cleanText(input.title, MAX_TITLE_LENGTH, "A plan title");
+  const title = cleanText(input.title, MAX_TITLE_LENGTH, "A plan title", { singleLine: true });
   if (!title) throw new AppError("invalid_input", "Give the plan a title.");
   const { conversation, members } = await spaceFor(agent, input.with);
   const drafts = draftTasks(input.tasks, [], members, agent);
